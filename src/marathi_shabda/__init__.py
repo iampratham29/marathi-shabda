@@ -11,7 +11,7 @@ This library provides:
 Philosophy: When unsure, defer. When confident, explain why.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 from marathi_shabda.api import get_lemma, lookup_word, analyze_word
 from marathi_shabda.models import (
@@ -21,6 +21,10 @@ from marathi_shabda.models import (
     POSTag,
     VibhaktiType,
     KaalType,
+    GenderType,
+    NumberType,
+    PersonType,
+    WordReading,
 )
 
 __all__ = [
@@ -35,4 +39,8 @@ __all__ = [
     "POSTag",
     "VibhaktiType",
     "KaalType",
+    "GenderType",
+    "NumberType",
+    "PersonType",
+    "WordReading",
 ]

@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+### Added
+- **Pronouns**: all Marathi pronouns with their case forms, postpositions,
+  possessives, old and poetic forms and च/ही/तरी (`morphology/pronouns.py`).
+- **Three-step analysis** of nouns, adjectives and verbs: strip the ending,
+  change only the last letters, rebuild the form and keep what matches
+  (`morphology/analyzer.py`, `nouns.py`, `verbs.py`).
+- `LemmaResult` and `MorphologyResult` have `number`, `postposition` and
+  `readings`; each reading gives vibhakti, number, person and gender.
+- Compounds with both halves inflected: हालीचाली → हालचाल, हिरवीपिवळी → हिरवापिवळा.
+- A word missing from the dictionary is the last of its own `candidates` when the
+  other readings are weak.
+- 211 base words and the word type and gender of 712 existing ones, checked by
+  hand (`data/curated/godwa_stems.csv`). Words without a known meaning have none.
+- `POSTPOSITIONS_AS_VIBHAKTI` in `morphology/endings.py` decides whether वर, साठी
+  etc. also report a vibhakti.
+
+### Changed
+- The lemma of a pronoun form is its base pronoun: त्यांचे → तो, माझा → मी.
+  `lookup_word` still returns the meaning of the form itself ("their").
+- `bulk_insert` no longer replaces a word such as राजा by राज.
+
+### Fixed
+- `__version__` was still "0.1.0".
+
+### Removed
+- A table unrelated to the dictionary from `dictionary.db` and the SQL dump.
+
 ## [0.2.0] - 2026-06-27
 
 ### Added

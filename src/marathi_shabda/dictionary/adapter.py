@@ -11,6 +11,7 @@ from typing import List, Optional
 from contextlib import contextmanager
 
 from marathi_shabda.models import DictionaryEntry, POSTag
+from marathi_shabda.dictionary.headwords import Headwords
 from marathi_shabda.exceptions import DatabaseError
 
 
@@ -44,6 +45,7 @@ class DictionaryAdapter:
         
         self.db_path = db_path
         self._connection: Optional[sqlite3.Connection] = None
+        self._headwords: Optional[Headwords] = None
         
         # Verify database exists
         if str(self.db_path) != ":memory:" and not self.db_path.exists():
@@ -86,6 +88,19 @@ class DictionaryAdapter:
                 yield conn
             finally:
                 conn.close()
+    
+    def headwords(self) -> Headwords:
+        """Index of all headwords, loaded once and again after an insert."""
+        if self._headwords is None:
+            with self._get_connection() as conn:
+                columns = {r[1] for r in conn.execute("PRAGMA table_info(MarathiEnglish)")}
+                wanted = ", ".join(
+                    c if c in columns else "NULL"
+                    for c in ("Meaning1", "Meaning2", "pos", "gender", "verified")
+                )
+                rows = [tuple(r) for r in conn.execute(f"SELECT {wanted} FROM MarathiEnglish")]
+            self._headwords = Headwords(rows)
+        return self._headwords
     
     def lookup_by_roman(self, key: str) -> Optional[DictionaryEntry]:
         """
@@ -258,6 +273,7 @@ class DictionaryAdapter:
             query = f"INSERT INTO MarathiEnglish ({', '.join(columns)}) VALUES ({', '.join(['?'] * len(values))})"
             conn.execute(query, values)
             conn.commit()
+            self._headwords = None
             return True
 
     def bulk_insert(self, entries: list[dict], skip_duplicates: bool = True) -> dict:
@@ -284,6 +300,12 @@ class DictionaryAdapter:
                     # Run get_lemma to check for inflection
                     lemma_res = get_lemma(devanagari)
                     lemma = lemma_res.lemma
+                    # राजा is also a poetic form of राज. Such a bare form, with
+                    # no ending to show for it, is stored as a word of its own.
+                    if lemma_res.readings and (
+                        lemma_res.ambiguous or lemma_res.readings[0].is_oblique
+                    ):
+                        lemma = devanagari
                     
                     # Copy entry to avoid mutating original
                     entry_to_insert = entry.copy()
@@ -347,6 +369,7 @@ class DictionaryAdapter:
                     stats["errors"] += 1
             
             conn.commit()
+            self._headwords = None
             
         return stats
 

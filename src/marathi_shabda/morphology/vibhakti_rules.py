@@ -1,4 +1,4 @@
-"""Vibhakti detection rules for Marathi."""
+"""Vibhakti detection rules for Marathi. Not used by extract_lemma since 0.3.0."""
 
 from dataclasses import dataclass
 from typing import List
