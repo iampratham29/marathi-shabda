@@ -59,7 +59,7 @@ from marathi_shabda import get_lemma
 result = get_lemma("पाण्यावर")
 print(result.lemma)              # उत्तर: पाणी
 print(result.detected_vibhakti)  # उत्तर: सप्तमी
-print(result.explanation)        # उत्तर: "Detected सप्तमी vibhakti"
+print(result.explanation)        # उत्तर: "noun पाणी, सप्तमी, एकवचन, postposition वर"
 ```
 
 ### 2. शब्दकोश (Meaning)
@@ -140,7 +140,15 @@ result = get_lemma("पाण्यावर")
 print(result.lemma)              # पाणी
 print(result.confidence)         # 0.9
 print(result.detected_vibhakti)  # VibhaktiType.SAPTAMI (सप्तमी)
+
+result = get_lemma("त्यांच्या")
+print(result.lemma)                   # तो
+print(result.number.value)            # अनेकवचन
+print(result.readings[0].base_forms)  # ['तो', 'ती', 'ते']
 ```
+
+`readings` lists every way the form can be built; `candidates` lists the other
+possible base words when `ambiguous` is true.
 
 ### 2. Dictionary Lookup
 

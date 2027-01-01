@@ -4,14 +4,143 @@ Lemma extraction engine.
 Philosophy: Rules generate candidates. Dictionary validates truth.
 """
 
+from dataclasses import replace
 from typing import List, Optional
 
-from marathi_shabda.models import LemmaResult, VibhaktiType
 from marathi_shabda.dictionary import DictionaryAdapter
+from marathi_shabda.dictionary.headwords import Headword
+from marathi_shabda.models import LemmaResult, POSTag
+from marathi_shabda.morphology.analyzer import agreeing_base, analyze, is_irregular_verb_form, lemmas
+from marathi_shabda.morphology.nouns import Match
+from marathi_shabda.morphology.pronouns import (
+    PronounForm,
+    find_pronoun,
+    find_pronoun_variant,
+)
 from marathi_shabda.normalization import safe_normalize
-from marathi_shabda.morphology.vibhakti_rules import get_vibhakti_rules_sorted
-from marathi_shabda.morphology.stem_alternations import apply_stem_alternations
-from marathi_shabda.morphology.exceptions import IRREGULAR_STEMS
+
+# Verse and sentence marks that stay attached to words (मजला।, आलें।).
+_PUNCTUATION = " ।॥|.,;:!?…'\"‘’“”()[]-–—ऽ"
+
+# Up to this score a reading rests on a form that many other words also have
+# (a bare root, घरी, देवा), not on a clear ending.
+_WEAK_SCORE = 64
+
+
+def _pronoun_result(word: str, normalized: str, form: PronounForm) -> LemmaResult:
+    """Build the result for a recognised pronoun form."""
+    ambiguous = bool(form.alternatives)
+    readings = list(form.readings)
+    for other in form.alternatives:
+        if other in ("कोण", "कोणी"):  # कोणाला has the same cases under both
+            readings += [replace(r, lemma=other, base_forms=[other]) for r in form.readings]
+    first = form.readings[0]
+    numbers = {r.number for r in form.readings}
+    number = numbers.pop() if len(numbers) == 1 else None
+
+    parts = [f"Pronoun form of {form.lemma}"]
+    cases = [r.vibhakti.value for r in form.readings if r.vibhakti]
+    if cases:
+        parts.append("/".join(dict.fromkeys(cases)))
+    if number:
+        parts.append(number.value)
+    if first.postposition:
+        parts.append(f"postposition {first.postposition}")
+    if ambiguous:
+        parts.append(f"could also be {', '.join(form.alternatives)}")
+
+    if ambiguous:
+        confidence = 0.7
+    else:
+        confidence = 1.0 if normalized == form.lemma else 0.9
+
+    return LemmaResult(
+        original=word,
+        lemma=form.lemma,
+        confidence=confidence,
+        detected_vibhakti=first.vibhakti,
+        ambiguous=ambiguous,
+        candidates=[form.lemma, *form.alternatives],
+        explanation=", ".join(parts),
+        pos=POSTag.PRONOUN,
+        number=number,
+        postposition=first.postposition,
+        readings=readings,
+        gloss_form=form.gloss_form,
+    )
+
+
+def _headword_result(
+    word: str, normalized: str, entry: Headword, matches: List[Match]
+) -> LemmaResult:
+    """Build the result for a word that is itself a dictionary entry.
+
+    How else it could be formed (घरी: घर, सप्तमी) is added to `readings`.
+    """
+    reading = entry.reading()
+    others = [m.reading for m in matches if m.score >= 57 and m.reading.lemma != normalized]
+    return LemmaResult(
+        original=word,
+        lemma=normalized,
+        confidence=1.0,
+        detected_vibhakti=None,
+        ambiguous=False,
+        candidates=[normalized],
+        explanation="Exact dictionary match",
+        pos=reading.pos,
+        readings=[reading, *others],
+    )
+
+
+def _analysis_result(
+    word: str, matches: List[Match], unlisted: Optional[str] = None
+) -> LemmaResult:
+    """Build the result from verified readings, best first.
+
+    `unlisted` is the word itself when the dictionary lacks it. If the readings
+    are weak it may be a base word of its own, so it becomes the last candidate.
+    """
+    ranked = lemmas(matches)
+    best = ranked[0][0]
+    candidates = [lemma for lemma, _ in ranked]
+    readings = []
+    for lemma in candidates:
+        top = max(m.score for m in matches if m.reading.lemma == lemma)
+        for m in matches:
+            if m.reading.lemma == lemma and m.score >= top - 12 and m.reading not in readings:
+                readings.append(m.reading)
+    if unlisted and matches[0].score <= _WEAK_SCORE and unlisted not in candidates:
+        candidates.append(unlisted)
+    ambiguous = len(candidates) > 1
+    own = [r for r in readings if r.lemma == best]
+    first = own[0]
+    numbers = {r.number for r in own}
+    number = numbers.pop() if len(numbers) == 1 else None
+
+    parts = [f"{first.pos.value if first.pos else 'form'} {best}"]
+    if first.vibhakti:
+        cases = [r.vibhakti.value for r in own if r.vibhakti]
+        parts.append("/".join(dict.fromkeys(cases)))
+    if number:
+        parts.append(number.value)
+    if first.postposition:
+        parts.append(f"postposition {first.postposition}")
+    if ambiguous:
+        parts.append(f"ambiguous: could also be {', '.join(candidates[1:])}")
+
+    return LemmaResult(
+        original=word,
+        lemma=best,
+        confidence=0.7 if ambiguous else 0.9,
+        detected_vibhakti=first.vibhakti,
+        ambiguous=ambiguous,
+        candidates=candidates,
+        explanation=", ".join(parts),
+        pos=first.pos,
+        number=number,
+        postposition=first.postposition,
+        readings=readings,
+    )
 
 
 def extract_lemma(
@@ -19,18 +148,17 @@ def extract_lemma(
     dict_adapter: DictionaryAdapter
 ) -> LemmaResult:
     """
-    Extract lemma from Marathi word using dictionary-first validation.
+    Extract the lemma of a Marathi word.
     
-    Algorithm:
-        1. Normalize input
-        2. Check if word exists as-is in dictionary → return immediately (confidence=1.0)
-        3. Try vibhakti detection (longest-first)
-        4. For each detected vibhakti:
-           - Strip suffix → candidate
-           - Apply stem alternations → multiple candidates
-           - Check each candidate in dictionary
-           - If found → return with confidence=0.9
-        5. If no match → return original word (confidence=0.0)
+    Order:
+        1. Pronoun form (closed list). This comes before the dictionary, which
+           lists forms like त्यांचे as headwords.
+        2. Dictionary headword → returned as it is (confidence 1.0).
+        3. Pronoun in old or informal spelling (कुणि, हि).
+        4. Three-step analysis (see analyzer.py): strip the ending, change only
+           the last letters, rebuild the form and keep what matches. Every
+           reading that fits is returned in `readings`; the best lemma first.
+        5. Nothing fits → the word itself (confidence 0.0).
     
     Args:
         word: Marathi word (Devanagari)
@@ -39,7 +167,6 @@ def extract_lemma(
     Returns:
         LemmaResult with lemma, confidence, and metadata
     """
-    # Step 1: Normalize
     normalized = safe_normalize(word)
     
     if not normalized:
@@ -50,69 +177,34 @@ def extract_lemma(
             explanation="Empty input after normalization"
         )
     
-    # Step 2: Dictionary-first check
-    if dict_adapter.exists(normalized):
-        return LemmaResult(
-            original=word,
-            lemma=normalized,
-            confidence=1.0,
-            detected_vibhakti=None,
-            ambiguous=False,
-            candidates=[normalized],
-            explanation="Exact dictionary match"
-        )
+    pronoun = find_pronoun(normalized)
+    if pronoun is not None:
+        return _pronoun_result(word, normalized, pronoun)
     
-    # Step 3 & 4: Try vibhakti detection
-    vibhakti_rules = get_vibhakti_rules_sorted()
-    all_candidates: List[tuple[str, VibhaktiType]] = []
+    headwords = dict_adapter.headwords()
+    cleaned = normalized.strip(_PUNCTUATION) or normalized
+    for entry in headwords.by_word(cleaned):
+        # आले is far more often "came" than "ginger".
+        if not (
+            entry.is_form
+            or agreeing_base(entry, headwords)
+            or is_irregular_verb_form(cleaned)
+        ):
+            return _headword_result(
+                word, cleaned, entry, analyze(cleaned, dict_adapter)
+            )
     
-    for rule in vibhakti_rules:
-        if normalized.endswith(rule.suffix):
-            # Strip suffix
-            candidate_stem = normalized[:-len(rule.suffix)]
-            
-            if not candidate_stem:  # Don't strip entire word
-                continue
-            
-            # 3a. Check for irregular stem exceptions
-            if candidate_stem in IRREGULAR_STEMS:
-                exception_lemma = IRREGULAR_STEMS[candidate_stem]
-                # Verify mapped lemma exists in dictionary
-                if dict_adapter.exists(exception_lemma):
-                    all_candidates.append((exception_lemma, rule.vibhakti_type))
-                    # If we found an exception match, we might want to prioritize it
-                    # But for now, let's treat it as a strong candidate
-            
-            # Apply stem alternations
-            stem_variants = apply_stem_alternations(candidate_stem)
-            
-            # Check each variant in dictionary
-            for variant in stem_variants:
-                if dict_adapter.exists(variant):
-                    all_candidates.append((variant, rule.vibhakti_type))
+    pronoun = find_pronoun_variant(normalized)
+    if pronoun is not None:
+        return _pronoun_result(word, normalized, pronoun)
     
-    # Step 5: Return best candidate or original
-    if all_candidates:
-        # Check for ambiguity
-        unique_lemmas = list(set(c[0] for c in all_candidates))
-        ambiguous = len(unique_lemmas) > 1
-        
-        # Use first match (highest priority rule)
-        best_lemma, detected_vibhakti = all_candidates[0]
-        
-        explanation = f"Detected {detected_vibhakti.value} vibhakti"
-        if ambiguous:
-            explanation += f" (ambiguous: {len(unique_lemmas)} possible lemmas)"
-        
-        return LemmaResult(
-            original=word,
-            lemma=best_lemma,
-            confidence=0.9 if not ambiguous else 0.7,
-            detected_vibhakti=detected_vibhakti,
-            ambiguous=ambiguous,
-            candidates=unique_lemmas,
-            explanation=explanation
-        )
+    matches = analyze(cleaned, dict_adapter)
+    if matches:
+        listed = bool(headwords.by_word(cleaned))
+        return _analysis_result(word, matches, None if listed else cleaned)
+    
+    for entry in headwords.by_word(cleaned):
+        return _headword_result(word, cleaned, entry, [])
     
     # No match found
     return LemmaResult(
@@ -122,5 +214,5 @@ def extract_lemma(
         detected_vibhakti=None,
         ambiguous=False,
         candidates=[normalized],
-        explanation="No vibhakti detected, word not in dictionary"
+        explanation="No form of a dictionary word matches"
     )

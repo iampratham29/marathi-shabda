@@ -1,4 +1,4 @@
-"""Stem alternation rules for Marathi."""
+"""Stem alternation rules for Marathi. Not used by extract_lemma since 0.3.0."""
 
 from typing import List
 

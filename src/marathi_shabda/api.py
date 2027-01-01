@@ -10,6 +10,7 @@ Three main functions:
 from typing import List
 
 from marathi_shabda.models import (
+    DictionaryEntry,
     LemmaResult,
     LookupResult,
     MorphologyResult,
@@ -68,6 +69,30 @@ def get_lemma(word: str) -> LemmaResult:
     return _extract_lemma(normalized, dict_adapter)
 
 
+def _lookup_entries(
+    normalized: str,
+    lemma_result: LemmaResult,
+    dict_adapter: DictionaryAdapter,
+) -> List[DictionaryEntry]:
+    """Dictionary entries that give the meaning of an analysed word.
+
+    For a pronoun the form's own entry says more than its base (त्यांचे "their"
+    rather than तो "he"), then the possessive (माझ्या → माझा "my"), then the base.
+    """
+    words = [lemma_result.lemma]
+    if lemma_result.pos == POSTag.PRONOUN:
+        if lemma_result.gloss_form:
+            words.insert(0, lemma_result.gloss_form)
+        # Unless that entry is the other word: मजला "a floor".
+        if normalized not in lemma_result.candidates[1:]:
+            words.insert(0, normalized)
+    for candidate in words:
+        entries = dict_adapter.lookup_by_devanagari(candidate)
+        if entries:
+            return entries
+    return []
+
+
 def lookup_word(word: str) -> LookupResult:
     """
     Look up word in dictionary (Marathi → English).
@@ -102,7 +127,7 @@ def lookup_word(word: str) -> LookupResult:
     lemma_result = _extract_lemma(normalized, dict_adapter)
     
     # Look up lemma in dictionary
-    entry = dict_adapter.lookup_by_devanagari(lemma_result.lemma)
+    entry = _lookup_entries(normalized, lemma_result, dict_adapter)
     
     if entry:
         return LookupResult(
@@ -165,7 +190,9 @@ def analyze_word(word: str) -> MorphologyResult:
     lemma_result = _extract_lemma(normalized, dict_adapter)
     
     # Infer POS
-    pos = infer_pos(lemma_result.lemma, lemma_result.detected_vibhakti)
+    pos = lemma_result.pos or infer_pos(
+        lemma_result.lemma, lemma_result.detected_vibhakti
+    )
     
     # Infer kāl (only for verbs)
     kaal = None
@@ -179,6 +206,12 @@ def analyze_word(word: str) -> MorphologyResult:
         explanation_parts.append(
             f"Detected {lemma_result.detected_vibhakti.value} vibhakti"
         )
+    
+    if lemma_result.number:
+        explanation_parts.append(lemma_result.number.value)
+    
+    if lemma_result.postposition:
+        explanation_parts.append(f"Postposition {lemma_result.postposition}")
     
     if pos != POSTag.UNKNOWN:
         explanation_parts.append(f"Inferred {pos.value}")
@@ -205,4 +238,7 @@ def analyze_word(word: str) -> MorphologyResult:
         confidence=lemma_result.confidence,
         ambiguous=lemma_result.ambiguous,
         explanation=explanation,
+        number=lemma_result.number,
+        postposition=lemma_result.postposition,
+        readings=lemma_result.readings,
     )
